@@ -1,11 +1,11 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 using System.Diagnostics;
 using System.IO;
 using System.Threading;
-class WeDock : Form
+partial class WeDock : Form
 {
     [StructLayout(LayoutKind.Sequential)]
     struct R
@@ -31,11 +31,12 @@ class WeDock : Form
     R start;
     bool left, ball, folded;
     int y;
+    bool upper;
     long due;
     Stopwatch clock = Stopwatch.StartNew();
     NotifyIcon tray = new NotifyIcon();
     string config = Path.Combine(Application.StartupPath, "ball.mode");
-    ToolStripMenuItem a, b;
+
     bool test;
     protected override bool ShowWithoutActivation
     {
@@ -61,7 +62,7 @@ class WeDock : Form
         GetWindowText(h, s, 80);
         if (test)
             return s.ToString() == "WeDockTest";
-        if (s.ToString() != "微信" && s.ToString() != "WeChat" && s.ToString() != "Weixin")
+        if (!TitlePattern.IsMatch(s.ToString()))
             return false;
         int id;
         GetWindowThreadProcessId(h, out id);
@@ -75,13 +76,21 @@ class WeDock : Form
     [DllImport(U)] static extern bool SetWindowPos(IntPtr h, int z, int x, int y, int w, int b, int flags);
     IntPtr tracked;
     R last;
-    long settled;
+    long settled, nextSearch;
     Rectangle area;
     // Some custom window frames skip native move events. Wait until movement settles.
     void Watch()
     {
-        if (tracked == IntPtr.Zero || !Valid(tracked))
+        if (!test && !skipAttach && target == IntPtr.Zero && Valid(tracked) && !IsWindowVisible(tracked))
         {
+            KeepTab(tracked);
+            return;
+        }
+        if (tracked == IntPtr.Zero || !Valid(tracked) || !IsWindowVisible(tracked))
+        {
+            if (clock.ElapsedMilliseconds < nextSearch)
+                return;
+            nextSearch = clock.ElapsedMilliseconds + 1200;
             tracked = IntPtr.Zero;
             foreach (string n in new[] { "Weixin", "WeChat" })
                 foreach (var p in Process.GetProcessesByName(n))
@@ -94,6 +103,15 @@ class WeDock : Form
                             break;
                         }
                     }
+            if (!test && !skipAttach && tracked == IntPtr.Zero)
+            {
+                var hidden = HiddenMain();
+                if (hidden != IntPtr.Zero)
+                {
+                    KeepTab(hidden);
+                    return;
+                }
+            }
             last = new R();
         }
         R r;
@@ -117,12 +135,16 @@ class WeDock : Form
             ReleaseDock(false);
         var w = Screen.FromHandle(h).WorkingArea;
         int dl = r.l - w.Left, dr = w.Right - r.r;
-        if (Math.Min(dl, dr) > 48 || r.r - r.l >= w.Width || r.r < w.Left + 20 || r.l > w.Right - 20)
+        if (Math.Min(r.t - w.Top, Math.Min(dl, dr)) > 48 || r.r - r.l >= w.Width || r.r < w.Left + 20 || r.l > w.Right - 20)
             return;
+        skipAttach = false;
+        upper = r.t - w.Top < Math.Min(dl, dr);
         left = dl < dr;
         area = w;
         target = h;
         y = Math.Max(w.Top + 60, Math.Min(w.Bottom - 60, (r.t + r.b) / 2));
+        if (upper)
+            y = (r.l + r.r) / 2;
         settled = 0;
         last = r;
         tracked = h;
@@ -150,62 +172,40 @@ class WeDock : Form
         R r;
         if (!GetWindowRect(target, out r) || IsIconic(target))
             return;
-        int x = left ? area.Left : area.Right - (r.r - r.l);
-        int top = Math.Max(area.Top, Math.Min(r.t, area.Bottom - (r.b - r.t)));
-        SetWindowPos(target, 0, x, top, 0, 0, 0x15);
+        var dest = Destination(r.r - r.l, r.b - r.t);
+        SetWindowPos(target, 0, dest.X, dest.Y, 0, 0, 0x15);
         GetWindowRect(target, out last);
         settled = 0;
     }
-    bool alignPending; void Fold()
+    bool alignPending;
+    void Fold()
     {
-        if (!Valid(target) || !ShowWindowAsync(target, 7))
+        if (!Valid(target))
+            return;
+        RememberList();
+        if (!ShowWindowAsync(target, trayOnly ? 0 : 7))
             return;
         folded = true;
         due = 0;
         PositionTab();
         Show();
     }
-    void PositionTab()
-    {
-        var w = area;
-        int width = ball ? 52 : 16, height = ball ? 52 : 86;
-        Bounds = new Rectangle(left ? w.Left : w.Right - width, Math.Max(w.Top, Math.Min(w.Bottom - height, y - height / 2)), width, height);
-        var path = new System.Drawing.Drawing2D.GraphicsPath();
-        if (ball)
-            path.AddEllipse(ClientRectangle);
-        else
-            path.AddRectangle(ClientRectangle);
-        Region = new Region(path);
-        path.Dispose();
-        Invalidate();
-    }
-    protected override void OnPaint(PaintEventArgs e)
-    {
-        var g = e.Graphics;
-        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-        if (ball)
-        {
-            g.FillEllipse(Brushes.White, 10, 13, 25, 20);
-            g.FillPolygon(Brushes.White, new Point[] { new Point(14, 28), new Point(13, 35), new Point(21, 31) });
-            using (var pen = new Pen(BackColor, 2))
-            {
-                g.FillEllipse(Brushes.White, 23, 23, 21, 17);
-                g.DrawEllipse(pen, 23, 23, 21, 17);
-            }
-            using (var brush = new SolidBrush(BackColor))
-                foreach (var p in new[] { new Point(16, 20), new Point(25, 20), new Point(28, 29), new Point(36, 29) })
-                    g.FillEllipse(brush, p.X, p.Y, 3, 3);
-        }
-        else
-            g.DrawLines(Pens.White, new Point[] { new Point(left ? 5 : 11, 36), new Point(left ? 11 : 5, 43), new Point(left ? 5 : 11, 50) });
-    }
     void Expand()
     {
+        restoreAfter = 0;
         if (!Valid(target))
         {
             ReleaseDock(false);
             return;
         }
+        if (nativeHidden && !test && !IsWindowVisible(target))
+        {
+            WakeNative();
+            return;
+        }
+        ClearNotice();
+        if (Slide(true))
+            return;
         alignPending = true;
         Hide();
         folded = false;
@@ -215,36 +215,59 @@ class WeDock : Form
     }
     void ReleaseDock(bool restore)
     {
-        if (restore && folded && Valid(target))
+        if(restoreAfter!=0){restoreAfter=1;RestoreWhenIdle();}
+        if (frames.Enabled)
+        {
+            frames.Stop();
+            if (Valid(target))
+                Align();
+        }
+        if (restore && folded && !trayOnly && Valid(target))
             ShowWindowAsync(target, 9);
+        ClearNotice();
         alignPending = false;
         settled = 0;
         Hide();
+        nativeHidden = waitForExit = false;
+        trayOnly = false;
         target = IntPtr.Zero;
         folded = false;
         due = 0;
     }
     void Tick()
     {
+        RestoreWhenIdle();
+        if (waking)
+            return;
+        if (frames.Enabled)
+            return;
+        if (target != IntPtr.Zero && !IsWindowVisible(target) && !alignPending && (!folded || !trayOnly) && Valid(target))
+        {
+            KeepTab(target);
+            return;
+        }
         if (target == IntPtr.Zero || (!folded && !alignPending))
             Watch();
         if (alignPending && Valid(target))
         {
-            if (IsIconic(target) && clock.ElapsedMilliseconds < due)
+            if ((IsIconic(target) || !IsWindowVisible(target)) && clock.ElapsedMilliseconds < due)
                 return;
             alignPending = false;
             Align();
+            due = 0;
         }
         if (target == IntPtr.Zero)
             return;
-        if (!Valid(target) || !IsWindowVisible(target))
+        if (!Valid(target))
         {
             ReleaseDock(false);
             return;
         }
         long now = clock.ElapsedMilliseconds;
-        if (folded && !IsIconic(target))
+        if (folded && IsWindowVisible(target) && !IsIconic(target))
         {
+            nativeHidden = waitForExit = false;
+            ClearNotice();
             alignPending = true;
             Hide();
             folded = false;
@@ -259,6 +282,8 @@ class WeDock : Form
             due = 0;
             return;
         }
+        if (folded)
+            UpdateTab(now);
         if (ContextMenuStrip.Visible || drag != IntPtr.Zero || MouseButtons != MouseButtons.None)
         {
             due = 0;
@@ -266,13 +291,15 @@ class WeDock : Form
         }
         if (folded)
         {
-            if (ball || !Bounds.Contains(Cursor.Position))
+            if (waitForExit && !Bounds.Contains(Cursor.Position))
+                waitForExit = false;
+            if (waitForExit || ball || now < hoverAfter || !Bounds.Contains(Cursor.Position))
             {
                 due = 0;
                 return;
             }
             if (due == 0)
-                due = now + 200;
+                due = now + (island ? 240 : 160);
             else if (now >= due)
                 Expand();
         }
@@ -295,30 +322,15 @@ class WeDock : Form
                 return;
             }
             if (due == 0)
-                due = now + 850;
-            else if (now >= due)
+                due = now + (ball ? 120 : 450);
+            else if (now >= due && !Slide(false))
                 Fold();
         }
-    }
-    void Mode(bool value)
-    {
-        ball = value;
-        a.Checked = !ball;
-        b.Checked = ball;
-        if (folded)
-            PositionTab();
-        try
-        {
-            if (ball)
-                File.WriteAllText(config, "B");
-            else if (File.Exists(config))
-                File.Delete(config);
-        }
-        catch { tray.ShowBalloonTip(3000, "微信贴边", "本次切换有效，无法保存设置", ToolTipIcon.Warning); }
     }
     WeDock(bool testing)
     {
         test = testing;
+        frames = new FrameClock(this, Frame);
         FormBorderStyle = FormBorderStyle.None;
         StartPosition = FormStartPosition.Manual;
         ShowInTaskbar = false;
@@ -326,14 +338,7 @@ class WeDock : Form
         BackColor = Color.FromArgb(5, 173, 100);
         var menu = new ContextMenuStrip();
         ContextMenuStrip = menu;
-        a = (ToolStripMenuItem)menu.Items.Add("A  侧边条 · 悬停展开", null, delegate
-        {
-            Mode(false);
-        });
-        b = (ToolStripMenuItem)menu.Items.Add("B  悬浮球 · 点击展开", null, delegate
-        {
-            Mode(true);
-        });
+        SetupMenu(menu);
         menu.Items.Add("立即收起微信", null, delegate
         {
             Watch();
@@ -341,6 +346,7 @@ class WeDock : Form
             if (Valid(tracked) && !IsIconic(tracked) && GetWindowRect(tracked, out r))
             {
                 area = Screen.FromHandle(tracked).WorkingArea;
+                upper = false;
                 left = r.l - area.Left < area.Right - r.r;
                 target = tracked;
                 y = (r.t + r.b) / 2;
@@ -349,16 +355,15 @@ class WeDock : Form
         });
         menu.Items.Add("解除贴边", null, delegate
         {
+            if (trayOnly && folded && !nativeHidden && Valid(target))
+                ShowWindowAsync(target, 9);
+            skipAttach = true;
             ReleaseDock(true);
         });
         menu.Items.Add("退出", null, delegate
         {
             Application.ExitThread();
         });
-        ball = File.Exists(config);
-        a.Checked = !ball;
-        b.Checked = ball;
-        MouseClick += (s, e) => { if (e.Button == MouseButtons.Left) Expand(); };
         tray.ContextMenuStrip = menu;
         tray.Text = "微信贴边 · 右键切换模式";
         tray.Icon = SystemIcons.Application;
@@ -374,11 +379,14 @@ class WeDock : Form
             tray.Icon = Icon.FromHandle(bmp.GetHicon());
         }
         tray.Visible = !test;
+        if (!test)
+            StartAlerts();
         callback = MoveEvent;
         hook = SetWinEventHook(10, 11, IntPtr.Zero, callback, 0, 0, 0);
         if (hook == IntPtr.Zero)
             throw new Exception("无法监听窗口移动");
-        var timer = new System.Windows.Forms.Timer { Interval = 100 };
+
+        var timer = new System.Windows.Forms.Timer { Interval = 40 };
         timer.Tick += delegate
         {
             Tick();
@@ -386,6 +394,7 @@ class WeDock : Form
         timer.Start();
         Application.ThreadExit += delegate
         {
+            StopAlerts();
             timer.Stop();
             UnhookWinEvent(hook);
             ReleaseDock(true);
@@ -396,12 +405,20 @@ class WeDock : Form
     static void Main(string[] args)
     {
         SetProcessDPIAware();
+#if LOCAL_OCR
+        if(args.Length==1 && args[0]=="--test-ocr"){Environment.ExitCode=CheckOcr() && CheckListOcr()?0:1;return;}
+#endif
         Application.EnableVisualStyles();
         bool test = args.Length == 1 && args[0] == "--self-test";
         using (var mutex = new Mutex(false, "Local\\WeDock_2026" + test))
         {
-            if (!mutex.WaitOne(0))
-                return;
+            try
+            {
+                if (!mutex.WaitOne(0))
+                    return;
+            }
+            catch (AbandonedMutexException) { }
+
             var app = new WeDock(test);
             if (test)
             {
@@ -412,20 +429,44 @@ class WeDock : Form
                 app.MoveEvent(IntPtr.Zero, 11, f.Handle, 0, 0, 0, 0);
                 Application.DoEvents();
                 bool ok = IsIconic(f.Handle) && app.Visible;
+                ok &= app.CheckTab();
                 app.ball = true;
                 app.PositionTab();
-                ok &= app.Width == 52;
+                ok &= app.Width == 56;
+                app.OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, 28, 28, 0));
+                app.OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, 28, 28, 0));
+                Application.DoEvents();
+                ok &= !IsIconic(f.Handle) && !app.Visible;
+                app.Tick();
+                f.Hide();
+                app.Tick();
+                ok &= app.Visible && app.folded && app.trayOnly;
                 app.Expand();
                 Application.DoEvents();
-                Environment.ExitCode = ok && !IsIconic(f.Handle) && !app.Visible ? 0 : 1;
+                ok &= IsWindowVisible(f.Handle) && !app.Visible;
+                Environment.ExitCode = ok ? 0 : 1;
                 f.Close();
                 return;
+            }
+            int x, y;
+            if (args.Length == 3 && args[0] == "--resume" && int.TryParse(args[1], out x) && int.TryParse(args[2], out y))
+            {
+                app.Watch();
+                if (app.folded && app.trayOnly)
+                {
+                    var anchor = new Point(x, y);
+                    app.Snap(anchor, Screen.FromPoint(anchor).WorkingArea);
+                }
+                else if (app.Valid(app.tracked) && IsIconic(app.tracked))
+                {
+                    app.target = app.tracked;
+                    var point = new Point(x, y);
+                    app.Snap(point, Screen.FromPoint(point).WorkingArea);
+                    app.Fold();
+                }
             }
             Application.Run();
             GC.KeepAlive(app);
         }
     }
 }
-
-
-

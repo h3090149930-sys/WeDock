@@ -8,7 +8,11 @@ if not exist "%CSC%" (
   exit /b 1
 )
 if not exist bin mkdir bin
-"%CSC%" /nologo /target:winexe /optimize+ /codepage:65001 /out:bin\WeDock.exe src\WeDock.cs
+for %%F in ("%CSC%") do set "WPF=%%~dpFWPF"
+set "OCR="
+for /d %%D in ("%ProgramFiles(x86)%\Windows Kits\10\UnionMetadata\10.*") do if exist "%%~fD\Windows.winmd" set "META=%%~fD\Windows.winmd"
+if defined META set OCR=/define:LOCAL_OCR /r:"%META%" /r:System.Runtime.WindowsRuntime.dll /r:System.Runtime.dll /r:System.Runtime.InteropServices.WindowsRuntime.dll
+"%CSC%" %OCR% /nologo /r:"%WPF%\UIAutomationClient.dll" /r:"%WPF%\UIAutomationTypes.dll" /r:"%WPF%\WindowsBase.dll" /target:winexe /optimize+ /codepage:65001 /out:bin\WeDock.exe src\*.cs
 if errorlevel 1 exit /b 1
 echo Built bin\WeDock.exe
 if /i not "%~1"=="test" exit /b 0
